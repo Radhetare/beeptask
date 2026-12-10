@@ -5,6 +5,8 @@ from urllib.request import urlopen
 
 import pytest
 
+from api.index import handler as vercel_index_handler
+from api.jobs import handler as vercel_jobs_handler
 from jobfeed.feed import dedupe, is_fresher, load, min_years, normalize_city, search
 from jobfeed.server import create_server
 
@@ -111,3 +113,25 @@ def test_http_jobs_endpoint(server_url):
     assert status_root == 200
     assert root_data["status"] == "ok"
     assert root_data["endpoint"] == "/jobs"
+
+
+def test_vercel_handlers_rewrite_internal_paths():
+    from http.server import ThreadingHTTPServer
+
+    for handler_cls, path, expected_check in [
+        (vercel_index_handler, "/api/index.py", lambda s, d: s == 200 and d["endpoint"] == "/jobs"),
+        (
+            vercel_jobs_handler,
+            "/api/jobs.py?city=Pune&q=analyst",
+            lambda s, d: s == 200 and len(d) > 0 and all(j["city"] == "Pune" for j in d),
+        ),
+    ]:
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            status, payload = _get_json(f"http://127.0.0.1:{srv.server_port}{path}")
+            assert expected_check(status, payload)
+        finally:
+            srv.shutdown()
+            srv.server_close()

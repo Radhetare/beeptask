@@ -6,10 +6,9 @@ _BaseHandler = make_handler(load(str(DEFAULT_DATA_PATH)))
 
 
 class handler(_BaseHandler):
-    """Serve /jobs regardless of whether Vercel passes /jobs or /api/jobs."""
+    """Always route requests handled by this function to GET /jobs."""
 
     def do_GET(self):
-        path_only, _, query = self.path.partition("?")
-        if path_only.rstrip("/") == "/api/jobs":
-            self.path = f"/jobs?{query}" if query else "/jobs"
+        _, _, query = self.path.partition("?")
+        self.path = f"/jobs?{query}" if query else "/jobs"
         super().do_GET()
