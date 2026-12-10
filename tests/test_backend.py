@@ -5,8 +5,7 @@ from urllib.request import urlopen
 
 import pytest
 
-from api.index import handler as vercel_index_handler
-from api.jobs import handler as vercel_jobs_handler
+from api.index import app as vercel_wsgi_app
 from jobfeed.feed import dedupe, is_fresher, load, min_years, normalize_city, search
 from jobfeed.server import create_server
 
@@ -115,23 +114,45 @@ def test_http_jobs_endpoint(server_url):
     assert root_data["endpoint"] == "/jobs"
 
 
-def test_vercel_handlers_rewrite_internal_paths():
-    from http.server import ThreadingHTTPServer
+def _call_wsgi(path, query="", method="GET"):
+    captured = {}
 
-    for handler_cls, path, expected_check in [
-        (vercel_index_handler, "/api/index.py", lambda s, d: s == 200 and d["endpoint"] == "/jobs"),
-        (
-            vercel_jobs_handler,
-            "/api/jobs.py?city=Pune&q=analyst",
-            lambda s, d: s == 200 and len(d) > 0 and all(j["city"] == "Pune" for j in d),
-        ),
-    ]:
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
-        thread.start()
-        try:
-            status, payload = _get_json(f"http://127.0.0.1:{srv.server_port}{path}")
-            assert expected_check(status, payload)
-        finally:
-            srv.shutdown()
-            srv.server_close()
+    def start_response(status, headers):
+        captured["status"] = int(status.split(" ", 1)[0])
+        captured["headers"] = dict(headers)
+
+    environ = {
+        "REQUEST_METHOD": method,
+        "PATH_INFO": path,
+        "QUERY_STRING": query,
+    }
+    body = b"".join(vercel_wsgi_app(environ, start_response))
+    return captured["status"], json.loads(body.decode("utf-8"))
+
+
+def test_vercel_wsgi_app_routes_and_queries():
+    status_root, root_data = _call_wsgi("/")
+    assert status_root == 200
+    assert root_data["status"] == "ok"
+    assert root_data["endpoint"] == "/jobs"
+
+    status_jobs, jobs_data = _call_wsgi("/jobs", "city=Pune&q=analyst")
+    assert status_jobs == 200
+    assert len(jobs_data) > 0
+    assert all(j["city"] == "Pune" for j in jobs_data)
+    assert all("analyst" in j["title"].lower() for j in jobs_data)
+    assert all(is_fresher(j) for j in jobs_data)
+    dates = [j["posted_on"] for j in jobs_data]
+    assert dates == sorted(dates, reverse=True)
+
+    status_bad, bad_data = _call_wsgi("/jobs", "fresher_only=maybe")
+    assert status_bad == 400
+    assert "error" in bad_data
+
+    status_404, err_404 = _call_wsgi("/unknown")
+    assert status_404 == 404
+    assert "error" in err_404
+
+    status_405, err_405 = _call_wsgi("/jobs", method="POST")
+    assert status_405 == 405
+    assert "error" in err_405

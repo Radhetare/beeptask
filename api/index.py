@@ -1,14 +1,32 @@
-"""Vercel serverless entrypoint for GET /."""
+"""Vercel WSGI entrypoint routing / and /jobs via jobfeed.server.dispatch_request."""
+from http import HTTPStatus
+import json
+
 from jobfeed.feed import load
-from jobfeed.server import DEFAULT_DATA_PATH, make_handler
+from jobfeed.server import DEFAULT_DATA_PATH, dispatch_request
 
-_BaseHandler = make_handler(load(str(DEFAULT_DATA_PATH)))
+_JOBS = load(str(DEFAULT_DATA_PATH))
 
 
-class handler(_BaseHandler):
-    """Always route requests handled by this function to GET /."""
+def app(environ, start_response):
+    """PEP 3333 WSGI application for Vercel Python deployments."""
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    if method != "GET":
+        status, payload = 405, {"error": "Method not allowed"}
+    else:
+        path = environ.get("PATH_INFO", "/")
+        query = environ.get("QUERY_STRING", "")
+        status, payload = dispatch_request(path, query, _JOBS)
 
-    def do_GET(self):
-        _, _, query = self.path.partition("?")
-        self.path = f"/?{query}" if query else "/"
-        super().do_GET()
+    body = json.dumps(payload).encode("utf-8")
+    reason = HTTPStatus(status).phrase
+    headers = [
+        ("Content-Type", "application/json; charset=utf-8"),
+        ("Access-Control-Allow-Origin", "*"),
+        ("Content-Length", str(len(body))),
+    ]
+    start_response(f"{status} {reason}", headers)
+    return [body]
+
+
+application = app

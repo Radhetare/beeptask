@@ -25,6 +25,28 @@ def _parse_bool_param(raw):
     raise ValueError(f"Invalid boolean value for fresher_only: {raw!r}")
 
 
+def dispatch_request(path, query, jobs):
+    """Route a GET request path and query string to (status_code, json_payload)."""
+    if path in ("", "/"):
+        return 200, {
+            "status": "ok",
+            "endpoint": "/jobs",
+            "example": "/jobs?city=Pune&q=analyst",
+        }
+    if path.rstrip("/") != "/jobs":
+        return 404, {"error": "Not found"}
+
+    params = parse_qs(query, keep_blank_values=True)
+    city = params.get("city", [None])[0]
+    q = params.get("q", [None])[0]
+    try:
+        fresher_only = _parse_bool_param(params.get("fresher_only", [None])[0])
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+
+    return 200, search(jobs, city=city, role_contains=q, fresher_only=fresher_only)
+
+
 def make_handler(jobs):
     """Create a request handler class bound to an in-memory jobs list."""
 
@@ -42,31 +64,8 @@ def make_handler(jobs):
 
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if parsed.path == "/":
-                self._send_json(
-                    200,
-                    {
-                        "status": "ok",
-                        "endpoint": "/jobs",
-                        "example": "/jobs?city=Pune&q=analyst",
-                    },
-                )
-                return
-            if parsed.path.rstrip("/") != "/jobs":
-                self._send_json(404, {"error": "Not found"})
-                return
-
-            params = parse_qs(parsed.query, keep_blank_values=True)
-            city = params.get("city", [None])[0]
-            q = params.get("q", [None])[0]
-            try:
-                fresher_only = _parse_bool_param(params.get("fresher_only", [None])[0])
-            except ValueError as exc:
-                self._send_json(400, {"error": str(exc)})
-                return
-
-            results = search(jobs, city=city, role_contains=q, fresher_only=fresher_only)
-            self._send_json(200, results)
+            status, payload = dispatch_request(parsed.path, parsed.query, jobs)
+            self._send_json(status, payload)
 
         def log_message(self, format, *args):
             # Silence default stderr access logs during tests unless overridden.
